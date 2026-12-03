@@ -162,3 +162,34 @@ def test_market_overview_does_not_repeat_a_return_horizon(kr_env):
             if line.startswith("- returns:"):
                 labels = [part.split()[0] for part in line.removeprefix("- returns: ").split(", ")]
                 assert len(labels) == len(set(labels)), line
+
+
+@pytest.mark.unit
+def test_earnings_lines_annualise_year_to_date_by_four_thirds(monkeypatch):
+    """The 005930 run doubled a 9-month EPS and quoted PER 3.0; the tool now does it."""
+    monkeypatch.setattr(
+        "tradingagents.dataflows.kr.dart.trailing_earnings",
+        lambda code, curr_date: {"basis": "지배주주순이익", "latest": "2026Q3",
+                                 "ttm": 2128708.5e8, "ttm_quarters": ["2025Q4", "2026Q1", "2026Q2", "2026Q3"],
+                                 "ytd": 1935787.9e8, "ytd_quarters": ["2026Q1", "2026Q2", "2026Q3"]},
+    )
+    body = "\n".join(krx._earnings_lines("005930", TRADE_DATE, 5846278608, 200000.0))
+    assert "EPS 36,411원 (PER at close 200,000원 = 5.49)" in body
+    assert "annualised x4/3 = EPS 44,149원 (PER at close 200,000원 = 4.53)" in body
+    assert "do not recompute or re-annualise" in body
+
+
+@pytest.mark.unit
+def test_earnings_lines_mark_losses_and_skip_without_data(monkeypatch):
+    monkeypatch.setattr(
+        "tradingagents.dataflows.kr.dart.trailing_earnings",
+        lambda code, curr_date: {"basis": "지배주주순이익", "latest": "2026Q4", "ttm": -932.5e8,
+                                 "ttm_quarters": ["2026Q1", "2026Q2", "2026Q3", "2026Q4"],
+                                 "ytd": -932.5e8, "ytd_quarters": ["2026Q1", "2026Q2", "2026Q3", "2026Q4"]},
+    )
+    body = "\n".join(krx._earnings_lines("290650", TRADE_DATE, 61107168, 40000.0))
+    assert body.count("적자 — PER not meaningful") == 2 and "annualised" not in body
+
+    monkeypatch.setattr("tradingagents.dataflows.kr.dart.trailing_earnings", lambda code, curr_date: None)
+    assert krx._earnings_lines("290650", TRADE_DATE, 61107168, 40000.0) == []
+    assert krx._earnings_lines("290650", TRADE_DATE, None, 40000.0) == []

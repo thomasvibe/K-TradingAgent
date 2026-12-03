@@ -434,6 +434,60 @@ def get_cashflow(
     return _statement(ticker, curr_date, freq, "CF")
 
 
+def trailing_earnings(ticker: str, curr_date: str | None = None) -> dict | None:
+    """Single-quarter net income observable on ``curr_date``, in raw KRW, for per-share maths.
+
+    Uses 지배주주순이익 (net income attributable to owners of the parent), falling back to
+    당기순이익 when a filer reports no split. Quarters come out of the same single-quarter
+    logic as the rendered income statement (Q4 = annual report minus 9-month cumulative).
+
+    Returns ``ttm`` (the last four reported quarters, only when they are consecutive),
+    ``ytd`` (the latest fiscal year's quarters so far) and the quarter labels behind each,
+    or ``None`` when nothing is observable. The caller does the division: asking a model
+    to annualise a 9-month figure produced "PER 3.0" for 005930 when it was about 4.5.
+    """
+    curr_date = curr_date or pd.Timestamp.today().strftime("%Y-%m-%d")
+    code = normalize_kr_symbol(ticker)
+    reports = available_reports(get_corp_code(code), curr_date)
+    if not reports:
+        return None
+    by_label = {name: (ids, pat) for name, ids, pat in IS_ACCOUNTS}
+    quarters: list[tuple[int, int, float, str]] = []  # (year, quarter 1-4, amount, account used)
+    for rep in reports:
+        for name in ("지배주주순이익", "당기순이익"):
+            ids, pat = by_label[name]
+            row = _pick(rep["rows"], STATEMENT_DIVS["IS"], ids, pat)
+            value = _quarter_value(rep, reports, row) if row is not None else None
+            if value is not None:
+                quarters.append((rep["bsns_year"], QUARTER_ORDER.index(rep["reprt_code"]) + 1, value, name))
+                break
+    if not quarters:
+        return None
+
+    def label(q: tuple) -> str:
+        return f"{q[0]}Q{q[1]}"
+
+    out: dict[str, Any] = {"latest": label(quarters[-1])}
+    used: list[tuple] = []
+    last4 = quarters[-4:]
+    consecutive = len(last4) == 4 and all(
+        (b[0] * 4 + b[1]) - (a[0] * 4 + a[1]) == 1 for a, b in zip(last4, last4[1:], strict=False)
+    )
+    if consecutive:
+        out["ttm"] = sum(q[2] for q in last4)
+        out["ttm_quarters"] = [label(q) for q in last4]
+        used += last4
+    year = quarters[-1][0]
+    ytd = [q for q in quarters if q[0] == year]
+    if [q[1] for q in ytd] == list(range(1, len(ytd) + 1)):
+        out["ytd"] = sum(q[2] for q in ytd)
+        out["ytd_quarters"] = [label(q) for q in ytd]
+        used += ytd
+    # Name the account behind the quarters actually summed; a filer may split the two only in later reports.
+    out["basis"] = "/".join(sorted({q[3] for q in used}, reverse=True)) or quarters[-1][3]
+    return out
+
+
 def latest_equity(ticker: str, curr_date: str | None = None) -> dict | None:
     """Equity from the most recent balance sheet observable on ``curr_date``, in raw KRW.
 

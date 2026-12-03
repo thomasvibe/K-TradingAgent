@@ -208,3 +208,45 @@ def test_latest_equity_returns_raw_krw_from_the_newest_observable_report(fake_da
 @pytest.mark.unit
 def test_latest_equity_is_none_without_observable_reports(fake_dart):
     assert dart.latest_equity("005930", "2020-01-01") is None
+
+
+def _ni_report(year, code, rcept_no, amount, cumulative=None, parent=True):
+    account = ("ifrs-full_ProfitLossAttributableToOwnersOfParent", "지배기업의 소유주에게 귀속되는 당기순이익") \
+        if parent else ("ifrs-full_ProfitLoss", "당기순이익")
+    return [_row("IS", account[0], account[1], amount, add=cumulative, rcept_no=rcept_no,
+                 reprt_code=code, bsns_year=str(year))]
+
+
+NI_REPORTS = {
+    # 2025 Q1 only splits out 당기순이익; every later report carries the parent-owner line.
+    ("2025", "11013", "CFS"): _ni_report(2025, "11013", "20250515000001", "100", "100", parent=False),
+    ("2025", "11012", "CFS"): _ni_report(2025, "11012", "20250814000001", "200", "300"),
+    ("2025", "11014", "CFS"): _ni_report(2025, "11014", "20251114000001", "300", "600"),
+    ("2025", "11011", "CFS"): _ni_report(2025, "11011", "20260310000001", "1000"),   # Q4 = 1000 - 600 = 400
+    ("2026", "11013", "CFS"): _ni_report(2026, "11013", "20260515000001", "500", "500"),
+    ("2026", "11012", "CFS"): _ni_report(2026, "11012", "20260814000001", "600", "1100"),
+    ("2026", "11014", "CFS"): _ni_report(2026, "11014", "20261116000001", "700", "1800"),
+}
+
+
+@pytest.fixture
+def fake_earnings(fake_dart, monkeypatch):
+    def fake_rows(corp_code, bsns_year, reprt_code, fs_div):
+        return NI_REPORTS.get((str(bsns_year), reprt_code, fs_div), [])
+
+    monkeypatch.setattr(dart, "fetch_statement_rows", fake_rows)
+
+
+@pytest.mark.unit
+def test_trailing_earnings_sums_single_quarters_and_derives_q4(fake_earnings):
+    e = dart.trailing_earnings("005930", "2026-12-03")
+    assert e["ttm_quarters"] == ["2025Q4", "2026Q1", "2026Q2", "2026Q3"]
+    assert e["ttm"] == 400 + 500 + 600 + 700
+    assert e["ytd_quarters"] == ["2026Q1", "2026Q2", "2026Q3"] and e["ytd"] == 1800
+    assert e["basis"] == "지배주주순이익"   # the 당기순이익-only quarter is not among those summed
+
+
+@pytest.mark.unit
+def test_trailing_earnings_respects_filing_date(fake_earnings):
+    e = dart.trailing_earnings("005930", "2026-11-01")   # 2026Q3 filed 2026-11-16
+    assert e["latest"] == "2026Q2" and e["ttm"] == 300 + 400 + 500 + 600

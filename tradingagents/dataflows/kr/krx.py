@@ -218,6 +218,59 @@ def _corporate_action_lines(code: str, curr_date: str, days: int = 365) -> list[
         return []
 
 
+def _earnings_lines(code: str, curr_date: str, shares: int | None, close: float | None) -> list[str]:
+    """EPS and PER from DART quarterly net income and the KRX share count.
+
+    KRX's PER trails the last annual report, so a model comparing it with recent quarters
+    annualises on its own; in the 005930 run it doubled a 9-month figure and quoted PER 3.0
+    instead of about 4.5. Both the trailing-four-quarter and the year-to-date annualised
+    figures are computed here, with the quarters and the factor spelled out.
+    """
+    if not shares or shares <= 0:
+        return []
+    try:
+        from .dart import trailing_earnings
+
+        earn = trailing_earnings(code, curr_date)
+    except Exception as exc:  # noqa: BLE001 — optional block, KRX snapshot stands alone
+        logger.debug("earnings lookup unavailable for %s: %s", code, exc)
+        return []
+    if not earn or ("ttm" not in earn and "ytd" not in earn):
+        return []
+
+    def per_text(eps: float) -> str:
+        if eps <= 0:
+            return " (적자 — PER not meaningful)"
+        return f" (PER at close {close:,.0f}원 = {close / eps:.2f})" if close else ""
+
+    lines = [
+        f"# Derived earnings — computed here from DART {earn['basis']} (single-quarter amounts) and "
+        f"KRX 상장주식수 {shares:,}주; quote these figures, do not recompute or re-annualise them:",
+    ]
+    if "ttm" in earn:
+        eps = earn["ttm"] / shares
+        lines.append(
+            f"  Trailing 4 quarters ({' + '.join(earn['ttm_quarters'])}): {earn['ttm'] / 1e8:,.1f}억원 "
+            f"/ {shares:,}주 = EPS {eps:,.0f}원{per_text(eps)}"
+        )
+    if "ytd" in earn:
+        n = len(earn["ytd_quarters"])
+        eps = earn["ytd"] / shares
+        line = (f"  Year to date ({' + '.join(earn['ytd_quarters'])}, {n} quarter(s)): {earn['ytd'] / 1e8:,.1f}억원 "
+                f"/ {shares:,}주 = EPS {eps:,.0f}원")
+        if n < 4:
+            annual = eps * 4 / n
+            line += f"; annualised x4/{n} = EPS {annual:,.0f}원{per_text(annual)}"
+        else:
+            line += per_text(eps)
+        lines.append(line)
+    lines.append(
+        "  Caveat: per listed common share; preferred and treasury shares are not adjusted. "
+        "Annualising assumes the year-to-date run rate continues, which a cyclical peak quarter overstates."
+    )
+    return lines
+
+
 def _book_value_lines(code: str, curr_date: str, shares: int | None, close: float | None) -> list[str]:
     """Book value per share from the latest DART equity and the KRX share count.
 
@@ -345,6 +398,9 @@ def get_fundamentals(
     book = _book_value_lines(code, curr_date, shares, close)
     if book:
         lines += [""] + book
+    earnings = _earnings_lines(code, curr_date, shares, close)
+    if earnings:
+        lines += [""] + earnings
     actions = _corporate_action_lines(code, curr_date)
     if actions:
         lines += [""] + actions
